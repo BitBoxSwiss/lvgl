@@ -37,6 +37,7 @@
 /**********************
  *  STATIC PROTOTYPES
  **********************/
+static void refr_display(lv_display_t * disp, lv_timer_t * timer);
 static void lv_refr_join_area(void);
 static void refr_invalid_areas(void);
 static void refr_sync_areas(void);
@@ -90,13 +91,13 @@ void lv_refr_now(lv_display_t * disp)
     lv_anim_refr_now();
 
     if(disp) {
-        if(disp->refr_timer) lv_display_refr_timer(disp->refr_timer);
+        refr_display(disp, disp->refr_timer);
     }
     else {
         lv_display_t * d;
         d = lv_display_get_next(NULL);
         while(d) {
-            if(d->refr_timer) lv_display_refr_timer(d->refr_timer);
+            refr_display(d, d->refr_timer);
             d = lv_display_get_next(d);
         }
     }
@@ -368,15 +369,15 @@ void lv_refr_set_disp_refreshing(lv_display_t * disp)
 
 void lv_display_refr_timer(lv_timer_t * timer)
 {
+    refr_display(timer ? timer->user_data : lv_display_get_default(), timer);
+}
+
+static void refr_display(lv_display_t * disp, lv_timer_t * timer)
+{
     LV_PROFILER_REFR_BEGIN;
     LV_TRACE_REFR("begin");
 
-    if(timer) {
-        disp_refr = timer->user_data;
-    }
-    else {
-        disp_refr = lv_display_get_default();
-    }
+    disp_refr = disp;
 
     if(disp_refr == NULL) {
         LV_LOG_WARN("No display registered");
