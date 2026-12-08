@@ -19,10 +19,6 @@
     #include <zephyr/irq.h>
 #endif
 
-#if !LV_DRAW_DMA2D_ASYNC && LV_USE_DRAW_DMA2D_INTERRUPT
-    #warning LV_USE_DRAW_DMA2D_INTERRUPT is 1 but has no effect because LV_USE_OS is LV_OS_NONE
-#endif
-
 /*********************
  *      DEFINES
  *********************/
@@ -44,6 +40,8 @@ static int32_t delete_cb(lv_draw_unit_t * draw_unit);
     static int32_t wait_finish_cb(lv_draw_unit_t * u);
 #endif
 static void post_transfer_tasks(lv_draw_dma2d_unit_t * u);
+static void platform_init(void);
+static void platform_deinit(void);
 #if defined(__ZEPHYR__) && LV_USE_DRAW_DMA2D_INTERRUPT
     static void zephyr_dma2d_irq_handler(void *);
 #endif
@@ -56,6 +54,8 @@ static void post_transfer_tasks(lv_draw_dma2d_unit_t * u);
  *  STATIC VARIABLES
  **********************/
 
+static lv_draw_dma2d_platform_t platform;
+
 #if LV_DRAW_DMA2D_ASYNC
     static lv_draw_dma2d_unit_t * g_unit;
 #endif
@@ -67,6 +67,12 @@ static void post_transfer_tasks(lv_draw_dma2d_unit_t * u);
 /**********************
  *   GLOBAL FUNCTIONS
  **********************/
+void lv_draw_dma2d_set_platform(const lv_draw_dma2d_platform_t * callbacks)
+{
+    if(callbacks) platform = *callbacks;
+    else lv_memzero(&platform, sizeof(platform));
+}
+
 void lv_draw_buf_dma2d_init_handlers(void)
 {
 #if LV_DRAW_DMA2D_CACHE
@@ -99,6 +105,25 @@ void lv_draw_dma2d_init(void)
     lv_thread_sync_init(&draw_dma2d_unit->interrupt_signal);
 #endif
 
+    if(platform.init_cb) platform.init_cb();
+    else platform_init();
+}
+
+void lv_draw_dma2d_deinit(void)
+{
+    if(platform.deinit_cb) platform.deinit_cb();
+    else platform_deinit();
+
+#if LV_DRAW_DMA2D_ASYNC
+    lv_result_t res = lv_thread_sync_delete(&g_unit->interrupt_signal);
+    LV_ASSERT(res == LV_RESULT_OK);
+
+    g_unit = NULL;
+#endif
+}
+
+static void platform_init(void)
+{
     /* enable the DMA2D clock */
 #if defined(STM32F4) || defined(STM32F7) || defined(STM32U5) || defined(STM32L4)
     RCC->AHB1ENR |= RCC_AHB1ENR_DMA2DEN;
@@ -127,7 +152,7 @@ void lv_draw_dma2d_init(void)
 #endif
 }
 
-void lv_draw_dma2d_deinit(void)
+static void platform_deinit(void)
 {
     /* disable the interrupt */
     NVIC_DisableIRQ(DMA2D_IRQn);
@@ -141,12 +166,6 @@ void lv_draw_dma2d_deinit(void)
     RCC->AHB5ENR &= ~RCC_AHB5ENR_DMA2DEN;
 #endif
 
-#if LV_DRAW_DMA2D_ASYNC
-    lv_result_t res = lv_thread_sync_delete(&g_unit->interrupt_signal);
-    LV_ASSERT(res == LV_RESULT_OK);
-
-    g_unit = NULL;
-#endif
 }
 
 #if LV_USE_DRAW_DMA2D_INTERRUPT
@@ -264,6 +283,8 @@ void lv_draw_dma2d_configure_and_start_transfer(const lv_draw_dma2d_configuratio
                      | (conf->bg_alpha << DMA2D_BGPFCCR_ALPHA_Pos)
                      | (conf->bg_alpha_mode << DMA2D_BGPFCCR_AM_Pos);
 
+    if(platform.prepare_cb) platform.prepare_cb();
+
     /* ensure the DMA2D register values are observed before the start transfer bit is set */
     __DSB();
 
@@ -273,6 +294,13 @@ void lv_draw_dma2d_configure_and_start_transfer(const lv_draw_dma2d_configuratio
                 | DMA2D_CR_TCIE
 #endif
                 ;
+
+#if !LV_DRAW_DMA2D_ASYNC
+    /* The decoder can release its source buffer as soon as this call returns. */
+    if(platform.wait_cb) platform.wait_cb();
+    else while(DMA2D->CR & DMA2D_CR_START);
+    __DSB();
+#endif
 }
 
 
@@ -464,8 +492,6 @@ static int32_t dispatch_cb(lv_draw_unit_t * draw_unit, lv_layer_t * layer)
 #if LV_DRAW_DMA2D_ASYNC
     return LV_DRAW_UNIT_IDLE;
 #else
-    while(DMA2D->CR & DMA2D_CR_START);
-
     post_transfer_tasks(draw_dma2d_unit);
 
     lv_draw_dispatch_request();

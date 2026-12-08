@@ -25,9 +25,25 @@ extern "C" {
  *      TYPEDEFS
  **********************/
 
+typedef struct {
+    void (*init_cb)(void);
+    void (*deinit_cb)(void);
+    void (*prepare_cb)(void);
+    void (*wait_cb)(void);
+} lv_draw_dma2d_platform_t;
+
 /**********************
  * GLOBAL PROTOTYPES
  **********************/
+
+/**
+ * Configure platform operations before lv_init(). The callbacks are copied.
+ * NULL callbacks retain the default hardware setup and polling behavior.
+ * prepare_cb runs before each transfer; wait_cb is used for synchronous drawing
+ * and must not return until the transfer has completed. On failure it must stop
+ * the peripheral and terminate drawing without returning to the decoder.
+ */
+void lv_draw_dma2d_set_platform(const lv_draw_dma2d_platform_t * platform);
 
 void lv_draw_dma2d_init(void);
 void lv_draw_dma2d_deinit(void);
