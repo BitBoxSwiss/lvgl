@@ -123,6 +123,7 @@ struct _lv_display_t {
 
     /** 1: The current screen rendering is in progress*/
     uint32_t rendering_in_progress : 1;
+    uint32_t rendering_failed : 1;
 
     lv_color_format_t   color_format;
 

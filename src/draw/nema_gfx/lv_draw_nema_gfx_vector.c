@@ -86,7 +86,7 @@ static void task_draw_cb(void * ctx, const lv_vector_path_t * path, const lv_vec
     ctx_t * c = ctx;
     lv_draw_nema_gfx_unit_t * u = c->u;
 
-    if(!path) return;
+    if(!path || u->failed) return;
 
     nema_vg_path_clear(u->path);
     nema_vg_paint_clear(u->paint);
@@ -153,7 +153,7 @@ static void task_draw_cb(void * ctx, const lv_vector_path_t * path, const lv_vec
     }
 
     nema_cl_submit(&c->u->cl);
-    nema_cl_wait(&u->cl);
+    lv_draw_nema_gfx_wait(u);
 
     lv_free(nema_ops);
 }

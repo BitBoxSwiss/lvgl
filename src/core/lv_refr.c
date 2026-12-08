@@ -38,6 +38,7 @@
  *  STATIC PROTOTYPES
  **********************/
 static void refr_display(lv_display_t * disp, lv_timer_t * timer);
+static bool refr_display_once(lv_display_t * disp, lv_timer_t * timer);
 static void lv_refr_join_area(void);
 static void refr_invalid_areas(void);
 static void refr_sync_areas(void);
@@ -101,6 +102,11 @@ void lv_refr_now(lv_display_t * disp)
             d = lv_display_get_next(d);
         }
     }
+}
+
+void lv_display_refr_abort(lv_display_t * disp)
+{
+    if(disp && disp->rendering_in_progress) disp->rendering_failed = true;
 }
 
 void lv_obj_redraw(lv_layer_t * layer, lv_obj_t * obj)
@@ -374,6 +380,11 @@ void lv_display_refr_timer(lv_timer_t * timer)
 
 static void refr_display(lv_display_t * disp, lv_timer_t * timer)
 {
+    if(refr_display_once(disp, timer)) refr_display_once(disp, NULL);
+}
+
+static bool refr_display_once(lv_display_t * disp, lv_timer_t * timer)
+{
     LV_PROFILER_REFR_BEGIN;
     LV_TRACE_REFR("begin");
 
@@ -382,14 +393,15 @@ static void refr_display(lv_display_t * disp, lv_timer_t * timer)
     if(disp_refr == NULL) {
         LV_LOG_WARN("No display registered");
         LV_PROFILER_REFR_END;
-        return;
+        return false;
     }
 
+    disp_refr->rendering_failed = false;
     lv_draw_buf_t * buf_act = disp_refr->buf_act;
     if(!(buf_act && buf_act->data && buf_act->data_size)) {
         LV_LOG_WARN("No draw buffer");
         LV_PROFILER_REFR_END;
-        return;
+        return false;
     }
 
     /* Ensure the timer does not run again automatically.
@@ -405,7 +417,7 @@ static void refr_display(lv_display_t * disp, lv_timer_t * timer)
     if(res == LV_RESULT_INVALID) {
         LV_TRACE_REFR("deleted");
         LV_PROFILER_REFR_END;
-        return;
+        return false;
     }
 
     /*Refresh the screen's layout if required*/
@@ -434,8 +446,9 @@ static void refr_display(lv_display_t * disp, lv_timer_t * timer)
     if(disp_refr->inv_p == 0) goto refr_finish;
     /*In double buffered direct mode or if sync callback is set, save the updated areas.
      *They will be used on the next call to synchronize the buffers.*/
-    if((lv_display_is_double_buffered(disp_refr) && disp_refr->render_mode == LV_DISPLAY_RENDER_MODE_DIRECT) ||
-       disp_refr->sync_cb) {
+    if(!disp_refr->rendering_failed &&
+       ((lv_display_is_double_buffered(disp_refr) && disp_refr->render_mode == LV_DISPLAY_RENDER_MODE_DIRECT) ||
+        disp_refr->sync_cb)) {
         uint32_t i;
         for(i = 0; i < disp_refr->inv_p; i++) {
             if(disp_refr->inv_area_joined[i])
@@ -456,10 +469,19 @@ refr_finish:
     lv_draw_sw_mask_cleanup();
 #endif
 
-    lv_display_send_event(disp_refr, LV_EVENT_REFR_READY, NULL);
+    bool retry = disp_refr->rendering_failed;
+    if(retry) {
+        lv_ll_clear(&disp_refr->sync_areas);
+        const lv_area_t full = {0, 0, lv_display_get_horizontal_resolution(disp_refr) - 1,
+                                lv_display_get_vertical_resolution(disp_refr) - 1
+                               };
+        lv_inv_area(disp_refr, &full);
+    }
+    res = lv_display_send_event(disp_refr, LV_EVENT_REFR_READY, NULL);
 
     LV_TRACE_REFR("finished");
     LV_PROFILER_REFR_END;
+    return retry && res == LV_RESULT_OK;
 }
 
 /**
@@ -1411,6 +1433,8 @@ static void draw_buf_flush(lv_display_t * disp)
 
     /* Every layer must've been drawn*/
     LV_ASSERT_MSG(layer->next == NULL, "Expected every layer to have been drawn at this point");
+
+    if(disp->rendering_failed) return;
 
     /* In double buffered mode wait until the other buffer is freed
      * and driver is ready to receive the new buffer.

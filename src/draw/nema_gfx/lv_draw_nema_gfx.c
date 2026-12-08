@@ -33,6 +33,7 @@
  *      INCLUDES
  *********************/
 #include "lv_draw_nema_gfx.h"
+#include "../../core/lv_refr_private.h"
 
 #if LV_USE_NEMA_GFX
 
@@ -65,6 +66,8 @@ typedef struct _nema_gfx_draw_task_t {
 #endif
 
 static void nema_gfx_execute_drawing(lv_draw_nema_gfx_unit_t * u);
+static void nema_gfx_fail(lv_draw_nema_gfx_unit_t * u, const char * reason);
+static bool nema_gfx_check_error(lv_draw_nema_gfx_unit_t * u);
 
 static int32_t nema_gfx_dispatch(lv_draw_unit_t * draw_unit, lv_layer_t * layer);
 
@@ -82,6 +85,10 @@ static void lv_draw_buf_nema_gfx_init_handlers(void);
  *  STATIC VARIABLES
  **********************/
 
+#if LV_USE_OS == LV_OS_NONE
+    static lv_draw_nema_gfx_platform_t platform;
+#endif
+
 /**********************
  *      MACROS
  **********************/
@@ -90,40 +97,79 @@ static void lv_draw_buf_nema_gfx_init_handlers(void);
  *   GLOBAL FUNCTIONS
  **********************/
 
+#if LV_USE_OS == LV_OS_NONE
+void lv_draw_nema_gfx_set_platform(const lv_draw_nema_gfx_platform_t * callbacks)
+{
+    if(callbacks) platform = *callbacks;
+    else lv_memzero(&platform, sizeof(platform));
+}
+#endif
+
 void lv_draw_nema_gfx_init(void)
 {
     lv_draw_nema_gfx_unit_t * draw_nema_gfx_unit = lv_draw_create_unit(sizeof(lv_draw_nema_gfx_unit_t));
-    /*Initialize NemaGFX*/
-    nema_init();
-
-    lv_draw_buf_nema_gfx_init_handlers();
-
     draw_nema_gfx_unit->base_unit.dispatch_cb = nema_gfx_dispatch;
     draw_nema_gfx_unit->base_unit.evaluate_cb = nema_gfx_evaluate;
     draw_nema_gfx_unit->base_unit.delete_cb = nema_gfx_delete;
     draw_nema_gfx_unit->base_unit.wait_for_finish_cb = nema_gfx_wait_for_finish;
     draw_nema_gfx_unit->base_unit.name = "NEMA_GFX";
 
+    /*Initialize NemaGFX*/
+    if(nema_init() != 0 || nema_get_error() != NEMA_ERR_NO_ERROR) {
+        nema_gfx_fail(draw_nema_gfx_unit, "NemaGFX initialization");
+        return;
+    }
+    lv_draw_buf_nema_gfx_init_handlers();
+
 #if LV_USE_NEMA_VG
     /*Initialize NemaVG */
     nema_vg_init(LV_NEMA_GFX_MAX_RESX, LV_NEMA_GFX_MAX_RESY);
+    if(nema_vg_get_error() != NEMA_VG_ERR_NO_ERROR) {
+        nema_gfx_fail(draw_nema_gfx_unit, "NemaVG initialization");
+        return;
+    }
     /* Allocate VG Buffers*/
     draw_nema_gfx_unit->paint = nema_vg_paint_create();
     draw_nema_gfx_unit->gradient = nema_vg_grad_create();
     draw_nema_gfx_unit->path = nema_vg_path_create();
+    if(draw_nema_gfx_unit->paint == NULL || draw_nema_gfx_unit->gradient == NULL ||
+       draw_nema_gfx_unit->path == NULL || nema_vg_get_error() != NEMA_VG_ERR_NO_ERROR) {
+        nema_gfx_fail(draw_nema_gfx_unit, "NemaVG buffers");
+        return;
+    }
     /*Initialize Freetype Support*/
     lv_draw_nema_gfx_label_init(&(draw_nema_gfx_unit->base_unit));
 #endif
     /*Create GPU Command List*/
     draw_nema_gfx_unit->cl = nema_cl_create();
+    if(draw_nema_gfx_unit->cl.bo.base_virt == NULL || nema_get_error() != NEMA_ERR_NO_ERROR) {
+        nema_gfx_fail(draw_nema_gfx_unit, "command list allocation");
+        return;
+    }
     /*Bind Command List*/
     nema_cl_bind_circular(&(draw_nema_gfx_unit->cl));
 
 
 #if LV_USE_OS
-    lv_thread_init(&draw_nema_gfx_unit->thread, "nemagfx", LV_DRAW_THREAD_PRIO, nema_gfx_render_thread_cb, 2 * 1024,
-                   draw_nema_gfx_unit);
+    if(lv_thread_init(&draw_nema_gfx_unit->thread, "nemagfx", LV_DRAW_THREAD_PRIO, nema_gfx_render_thread_cb, 2 * 1024,
+                      draw_nema_gfx_unit) != LV_RESULT_OK) {
+        nema_gfx_fail(draw_nema_gfx_unit, "render thread initialization");
+        return;
+    }
 #endif
+    draw_nema_gfx_unit->initialized = true;
+}
+
+void lv_draw_nema_gfx_wait(lv_draw_nema_gfx_unit_t * u)
+{
+    if(u->failed) return;
+    int result = nema_cl_wait(&u->cl);
+#if LV_USE_OS == LV_OS_NONE
+    if(result != 0 && platform.stop_cb) nema_gfx_fail(u, "command list wait");
+#else
+    LV_UNUSED(result);
+#endif
+    nema_gfx_check_error(u);
 }
 
 void lv_draw_nema_gfx_deinit(void)
@@ -134,6 +180,42 @@ void lv_draw_nema_gfx_deinit(void)
 /**********************
  *   STATIC FUNCTIONS
  **********************/
+static void nema_gfx_fail(lv_draw_nema_gfx_unit_t * u, const char * reason)
+{
+    if(u->failed) return;
+    u->failed = true;
+#if LV_USE_OS == LV_OS_NONE
+    if(platform.stop_cb) {
+        platform.stop_cb(reason);
+        if(u->initialized) lv_display_refr_abort(lv_refr_get_disp_refreshing());
+        return;
+    }
+#endif
+    LV_LOG_ERROR("NemaGFX disabled: %s", reason);
+}
+
+static bool nema_gfx_check_error(lv_draw_nema_gfx_unit_t * u)
+{
+    if(!u->initialized || u->failed) return false;
+#if LV_USE_OS == LV_OS_NONE
+    if(platform.stop_cb) {
+        if(platform.has_error_cb && platform.has_error_cb()) {
+            nema_gfx_fail(u, "GPU driver error");
+        }
+        else if(nema_get_error() != NEMA_ERR_NO_ERROR) {
+            nema_gfx_fail(u, "NemaGFX library");
+        }
+#if LV_USE_NEMA_VG
+        else if(nema_vg_get_error() != NEMA_VG_ERR_NO_ERROR) {
+            nema_gfx_fail(u, "NemaVG library");
+        }
+#endif
+    }
+#endif
+    return !u->failed;
+}
+
+
 static void nema_gfx_init_handlers(lv_draw_buf_handlers_t * handlers)
 {
 #if LV_NEMA_USE_CACHE
@@ -152,14 +234,17 @@ static void lv_draw_buf_nema_gfx_init_handlers(void)
 static int32_t nema_gfx_wait_for_finish(lv_draw_unit_t * draw_unit)
 {
     lv_draw_nema_gfx_unit_t * draw_nema_gfx_unit = (lv_draw_nema_gfx_unit_t *)draw_unit;
+    if(!nema_gfx_check_error(draw_nema_gfx_unit)) return 1;
     nema_cl_submit(&(draw_nema_gfx_unit->cl));
-    nema_cl_wait(&(draw_nema_gfx_unit->cl));
+    lv_draw_nema_gfx_wait(draw_nema_gfx_unit);
     return 1;
 }
 
 static int32_t nema_gfx_evaluate(lv_draw_unit_t * draw_unit, lv_draw_task_t * task)
 {
     lv_draw_nema_gfx_unit_t * draw_nema_gfx_unit = (lv_draw_nema_gfx_unit_t *)draw_unit;
+
+    if(!nema_gfx_check_error(draw_nema_gfx_unit)) return 0;
 
     switch(task->type) {
         case LV_DRAW_TASK_TYPE_LAYER: {
@@ -274,13 +359,25 @@ static int32_t nema_gfx_evaluate(lv_draw_unit_t * draw_unit, lv_draw_task_t * ta
         default:
             break;
     }
-    nema_cl_wait(&(draw_nema_gfx_unit->cl));
+    lv_draw_nema_gfx_wait(draw_nema_gfx_unit);
     return 0;
 }
 
 static int32_t nema_gfx_dispatch(lv_draw_unit_t * draw_unit, lv_layer_t * layer)
 {
     lv_draw_nema_gfx_unit_t * draw_nema_gfx_unit = (lv_draw_nema_gfx_unit_t *) draw_unit;
+
+    if(!nema_gfx_check_error(draw_nema_gfx_unit)) {
+        int32_t result = LV_DRAW_UNIT_IDLE;
+        for(lv_draw_task_t * t = layer->draw_task_head; t; t = t->next) {
+            if(t->preferred_draw_unit_id == DRAW_UNIT_ID_NEMA_GFX && t->state == LV_DRAW_TASK_STATE_WAITING) {
+                t->state = LV_DRAW_TASK_STATE_FAILED;
+                result = 1;
+            }
+        }
+        if(result == 1) lv_draw_dispatch_request();
+        return result;
+    }
 
     /* Return immediately if it's busy with draw task. */
     if(draw_nema_gfx_unit->task_act)
@@ -309,7 +406,8 @@ static int32_t nema_gfx_dispatch(lv_draw_unit_t * draw_unit, lv_layer_t * layer)
 #else
     nema_gfx_execute_drawing(draw_nema_gfx_unit);
 
-    draw_nema_gfx_unit->task_act->state = LV_DRAW_TASK_STATE_FINISHED;
+    draw_nema_gfx_unit->task_act->state = nema_gfx_check_error(draw_nema_gfx_unit)
+                                          ? LV_DRAW_TASK_STATE_FINISHED : LV_DRAW_TASK_STATE_FAILED;
     draw_nema_gfx_unit->task_act = NULL;
 
     /* The draw unit is free now. Request a new dispatching as it can get a new task. */
@@ -380,7 +478,7 @@ static void nema_gfx_execute_drawing(lv_draw_nema_gfx_unit_t * u)
     }
 
 #if !LV_USE_OS
-    nema_cl_wait(&(u->cl));
+    lv_draw_nema_gfx_wait(u);
 #endif
 
     /* Invalidate cache */
@@ -389,9 +487,11 @@ static void nema_gfx_execute_drawing(lv_draw_nema_gfx_unit_t * u)
 
 static int32_t nema_gfx_delete(lv_draw_unit_t * draw_unit)
 {
+    lv_draw_nema_gfx_unit_t * draw_nema_gfx_unit = (lv_draw_nema_gfx_unit_t *) draw_unit;
+    /* A failed driver's pool remains quarantined. No render thread was started on init failure. */
+    if(!draw_nema_gfx_unit->initialized || draw_nema_gfx_unit->failed) return 0;
 #if LV_USE_NEMA_VG
     /*Free VG Buffers*/
-    lv_draw_nema_gfx_unit_t * draw_nema_gfx_unit = (lv_draw_nema_gfx_unit_t *) draw_unit;
     nema_vg_paint_destroy(draw_nema_gfx_unit->paint);
     nema_vg_path_destroy(draw_nema_gfx_unit->path);
     nema_vg_grad_destroy(draw_nema_gfx_unit->gradient);

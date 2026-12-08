@@ -141,8 +141,9 @@ void lv_draw_nema_gfx_label(lv_draw_task_t * t, const lv_draw_label_dsc_t * dsc,
     _draw_label_iterate_characters(t, dsc, coords);
 
     lv_draw_nema_gfx_unit_t * draw_nema_gfx_unit = (lv_draw_nema_gfx_unit_t *)t->draw_unit;
+    if(draw_nema_gfx_unit->failed) return;
     nema_cl_submit(&(draw_nema_gfx_unit->cl));
-    nema_cl_wait(&(draw_nema_gfx_unit->cl));
+    lv_draw_nema_gfx_wait(draw_nema_gfx_unit);
 }
 
 /**********************
@@ -387,7 +388,7 @@ static void _draw_nema_gfx_letter(lv_draw_task_t * t, lv_draw_glyph_dsc_t * glyp
                 nema_blit_rect(x, y, w, h);
                 lv_draw_nema_gfx_unit_t * draw_nema_gfx_unit = (lv_draw_nema_gfx_unit_t *)t->draw_unit;
                 nema_cl_submit(&(draw_nema_gfx_unit->cl));
-                nema_cl_wait(&(draw_nema_gfx_unit->cl));
+                lv_draw_nema_gfx_wait(draw_nema_gfx_unit);
             }
         }
         else if(glyph_draw_dsc->format == LV_FONT_GLYPH_FORMAT_IMAGE) {
@@ -412,7 +413,7 @@ static void _draw_nema_gfx_letter(lv_draw_task_t * t, lv_draw_glyph_dsc_t * glyp
 
     }
 
-    if(fill_draw_dsc && fill_area) {
+    if(fill_draw_dsc && fill_area && !((lv_draw_nema_gfx_unit_t *)t->draw_unit)->failed) {
         lv_draw_nema_gfx_fill(t, fill_draw_dsc, fill_area);
     }
 
@@ -421,6 +422,7 @@ static void _draw_nema_gfx_letter(lv_draw_task_t * t, lv_draw_glyph_dsc_t * glyp
 static void _draw_label_iterate_characters(lv_draw_task_t * t, const lv_draw_label_dsc_t * dsc,
                                            const lv_area_t * coords)
 {
+    lv_draw_nema_gfx_unit_t * draw_nema_gfx_unit = (lv_draw_nema_gfx_unit_t *)t->draw_unit;
     const lv_font_t * font = dsc->font;
     lv_text_attributes_t attributes = {0};
     attributes.letter_space = dsc->letter_space;
@@ -731,6 +733,7 @@ static void _draw_label_iterate_characters(lv_draw_task_t * t, const lv_draw_lab
             }
 
             _draw_letter(t, &draw_letter_dsc, &pos, font, letter);
+            if(draw_nema_gfx_unit->failed) break;
 
             if(letter_w > 0) {
                 pos.x += letter_w + dsc->letter_space;
@@ -741,6 +744,7 @@ static void _draw_label_iterate_characters(lv_draw_task_t * t, const lv_draw_lab
         lv_free(bidi_txt);
         bidi_txt = NULL;
 #endif
+        if(draw_nema_gfx_unit->failed) break;
         /*Go to next line*/
         remaining_len -= line_end - line_start;
         line_start = line_end;
@@ -856,8 +860,10 @@ static void _draw_letter(lv_draw_task_t * t, lv_draw_glyph_dsc_t * dsc,  const l
 
     if(g.resolved_font && font->release_glyph) {
         lv_draw_nema_gfx_unit_t * draw_nema_gfx_unit = (lv_draw_nema_gfx_unit_t *)t->draw_unit;
-        nema_cl_submit(&(draw_nema_gfx_unit->cl));
-        nema_cl_wait(&(draw_nema_gfx_unit->cl));
+        if(!draw_nema_gfx_unit->failed) {
+            nema_cl_submit(&(draw_nema_gfx_unit->cl));
+            lv_draw_nema_gfx_wait(draw_nema_gfx_unit);
+        }
         font->release_glyph(font, &g);
     }
 

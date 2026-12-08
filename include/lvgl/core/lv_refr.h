@@ -51,6 +51,13 @@ extern "C" {
 void lv_refr_now(lv_display_t * disp);
 
 /**
+ * Discard the current rendering pass and retry the whole display once.
+ * Call only from the synchronous drawing path after stopping the failed renderer.
+ * Further failures remain invalidated for the next refresh. NULL is ignored.
+ */
+void lv_display_refr_abort(lv_display_t * disp);
+
+/**
  * Redrawn on object and all its children using the passed draw context
  * @param layer pointer to a layer where to draw.
  * @param obj   the start object from the redraw should start

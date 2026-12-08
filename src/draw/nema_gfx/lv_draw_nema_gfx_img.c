@@ -58,6 +58,7 @@ static void _draw_nema_gfx_img(lv_draw_task_t * t, const lv_draw_image_dsc_t * d
     if(dsc->opa <= LV_OPA_MIN) return;
 
     lv_draw_nema_gfx_unit_t * draw_nema_gfx_unit = (lv_draw_nema_gfx_unit_t *)t->draw_unit;
+    if(draw_nema_gfx_unit->failed) return;
 
     lv_layer_t * layer = t->target_layer;
     const lv_draw_buf_t * decoded = decoder_dsc->decoded;
@@ -193,7 +194,7 @@ static void _draw_nema_gfx_img(lv_draw_task_t * t, const lv_draw_image_dsc_t * d
     }
 
     nema_cl_submit(&(draw_nema_gfx_unit->cl));
-    nema_cl_wait(&(draw_nema_gfx_unit->cl));
+    lv_draw_nema_gfx_wait(draw_nema_gfx_unit);
 
 }
 

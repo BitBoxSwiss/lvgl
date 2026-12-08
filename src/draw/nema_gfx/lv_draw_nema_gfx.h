@@ -67,6 +67,8 @@ typedef struct {
     volatile bool exit_status;
 #endif
     uint32_t idx;
+    bool initialized;
+    bool failed;
     nema_cmdlist_t cl;
 #if LV_USE_NEMA_VG
     NEMA_VG_PAINT_HANDLE paint;
@@ -79,9 +81,22 @@ typedef struct {
  * GLOBAL PROTOTYPES
  **********************/
 
+#if LV_USE_OS == LV_OS_NONE
+/** Bare-metal recovery callbacks, copied before lv_init(). stop_cb must stop all
+ *  GPU memory access before returning; has_error_cb reports driver failures. */
+typedef struct {
+    bool (*has_error_cb)(void);
+    void (*stop_cb)(const char * reason);
+} lv_draw_nema_gfx_platform_t;
+
+void lv_draw_nema_gfx_set_platform(const lv_draw_nema_gfx_platform_t * platform);
+#endif
+
 void lv_draw_nema_gfx_init(void);
 
 void lv_draw_nema_gfx_deinit(void);
+
+void lv_draw_nema_gfx_wait(lv_draw_nema_gfx_unit_t * unit);
 
 void lv_draw_nema_gfx_fill(lv_draw_task_t * t,
                            const lv_draw_fill_dsc_t * dsc, const lv_area_t * coords);
