@@ -13,6 +13,7 @@
 #include "../sw/lv_draw_sw.h"
 #include "../../misc/lv_area_private.h"
 #include "../lv_draw_buf_private.h"
+#include "../../core/lv_refr_private.h"
 
 #if defined(__ZEPHYR__) && LV_USE_DRAW_DMA2D_INTERRUPT
     #include <zephyr/kernel.h>
@@ -55,6 +56,7 @@ static void platform_deinit(void);
  **********************/
 
 static lv_draw_dma2d_platform_t platform;
+static bool failed;
 
 #if LV_DRAW_DMA2D_ASYNC
     static lv_draw_dma2d_unit_t * g_unit;
@@ -90,6 +92,7 @@ void lv_draw_buf_dma2d_init_handlers(void)
 
 void lv_draw_dma2d_init(void)
 {
+    failed = false;
     lv_draw_buf_dma2d_init_handlers();
     lv_draw_dma2d_unit_t * draw_dma2d_unit = lv_draw_create_unit(sizeof(lv_draw_dma2d_unit_t));
     draw_dma2d_unit->base_unit.evaluate_cb = evaluate_cb;
@@ -211,6 +214,8 @@ uint32_t lv_draw_dma2d_color_to_dma2d_color(lv_draw_dma2d_output_cf_t cf, lv_col
 
 void lv_draw_dma2d_configure_and_start_transfer(const lv_draw_dma2d_configuration_t * conf)
 {
+    if(failed) return;
+
     /* Check that addresses are valid regarding to alignment constraints */
     if(((conf->output_cf == LV_DRAW_DMA2D_OUTPUT_CF_ARGB8888) &&
         (((uint32_t)(lv_uintptr_t) conf->output_address) & 0x03)) ||
@@ -297,7 +302,12 @@ void lv_draw_dma2d_configure_and_start_transfer(const lv_draw_dma2d_configuratio
 
 #if !LV_DRAW_DMA2D_ASYNC
     /* The decoder can release its source buffer as soon as this call returns. */
-    if(platform.wait_cb) platform.wait_cb();
+    if(platform.wait_cb) {
+        if(platform.wait_cb() != LV_RESULT_OK) {
+            failed = true;
+            lv_display_refr_abort(lv_refr_get_disp_refreshing());
+        }
+    }
     else while(DMA2D->CR & DMA2D_CR_START);
     __DSB();
 #endif
@@ -379,6 +389,8 @@ static void zephyr_dma2d_irq_handler(void *)
 
 static int32_t evaluate_cb(lv_draw_unit_t * draw_unit, lv_draw_task_t * task)
 {
+    if(failed) return 0;
+
     switch(task->type) {
         case LV_DRAW_TASK_TYPE_FILL: {
                 lv_draw_fill_dsc_t * dsc = task->draw_dsc;
@@ -442,6 +454,13 @@ static int32_t dispatch_cb(lv_draw_unit_t * draw_unit, lv_layer_t * layer)
     lv_draw_task_t * t = lv_draw_get_available_task(layer, NULL, DRAW_UNIT_ID_DMA2D);
     if(t == NULL) {
         return LV_DRAW_UNIT_IDLE;
+    }
+
+    if(failed) {
+        if(t->preferred_draw_unit_id != DRAW_UNIT_ID_DMA2D) return LV_DRAW_UNIT_IDLE;
+        t->state = LV_DRAW_TASK_STATE_FAILED;
+        lv_draw_dispatch_request();
+        return 1;
     }
 
     void * buf = lv_draw_layer_alloc_buf(layer);
@@ -527,7 +546,7 @@ static void post_transfer_tasks(lv_draw_dma2d_unit_t * u)
     /* Invalidate cache after drawing. This is a no-op when DMA2D_CACHE is disabled */
     lv_draw_buf_invalidate_cache(u->task_act->target_layer->draw_buf, &u->last_clipped_area);
 
-    u->task_act->state = LV_DRAW_TASK_STATE_FINISHED;
+    u->task_act->state = failed ? LV_DRAW_TASK_STATE_FAILED : LV_DRAW_TASK_STATE_FINISHED;
     u->task_act = NULL;
 }
 

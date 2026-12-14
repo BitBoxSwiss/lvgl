@@ -29,7 +29,7 @@ typedef struct {
     void (*init_cb)(void);
     void (*deinit_cb)(void);
     void (*prepare_cb)(void);
-    void (*wait_cb)(void);
+    lv_result_t (*wait_cb)(void);
 } lv_draw_dma2d_platform_t;
 
 /**********************
@@ -39,9 +39,10 @@ typedef struct {
 /**
  * Configure platform operations before lv_init(). The callbacks are copied.
  * NULL callbacks retain the default hardware setup and polling behavior.
- * prepare_cb runs before each transfer; wait_cb is used for synchronous drawing
- * and must not return until the transfer has completed. On failure it must stop
- * the peripheral and terminate drawing without returning to the decoder.
+ * prepare_cb runs before each transfer. For synchronous drawing, wait_cb must
+ * return LV_RESULT_OK after completion or stop all DMA memory access before
+ * returning LV_RESULT_INVALID. Failure disables DMA2D and aborts the current
+ * rendering pass so the display can be redrawn by the remaining draw units.
  */
 void lv_draw_dma2d_set_platform(const lv_draw_dma2d_platform_t * platform);
 
